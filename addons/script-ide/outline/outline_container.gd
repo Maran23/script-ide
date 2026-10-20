@@ -60,12 +60,10 @@ var engine_func_btn: Button
 var is_hide_private_members: bool = false : set = set_hide_private_members
 var outline_order: PackedStringArray : set = set_outline_order
 
-var outline_type_order: Array[OutlineType] = []
 var outline_cache: OutlineCache
 
 func _ready() -> void:
 	init_icons()
-	init_outline_order()
 	outline.item_selected.connect(find_in_outline_and_goto)
 
 	if (plugin == null):
@@ -84,16 +82,12 @@ func update() -> void:
 	update_outline()
 
 func tab_changed() -> void:
-	var is_script: bool = get_current_script() != null
-	visible = is_script
+	visible = get_current_script() != null
 
 	update()
 
 func find_in_outline_and_goto(selected_idx: int) -> void:
 	var script: Script = get_current_script()
-	if (!script):
-		return
-
 	var text: String = outline.get_item_text(selected_idx)
 	var metadata: Dictionary[StringName, StringName] = outline.get_item_metadata(selected_idx)
 	var modifier: StringName = metadata[&"modifier"]
@@ -160,20 +154,11 @@ func create_filter_btn(icon: Texture2D, type: StringName) -> Button:
 	return btn
 
 func on_right_click(btn: OutlineButton) -> void:
-	btn.button_pressed = true
+	var others: Array[Node] = filter_box.get_children().filter(func(other: Button) -> bool: return other != btn)
+	var any_pressed: bool = others.any(func(other: Button) -> bool: return other.button_pressed)
 
-	var pressed_state: bool = false
-	for child: Node in filter_box.get_children():
-		var other_btn: Button = child
-
-		if (btn != other_btn):
-			pressed_state = pressed_state || other_btn.button_pressed
-
-	for child: Node in filter_box.get_children():
-		var other_btn: Button = child
-
-		if (btn != other_btn):
-			other_btn.button_pressed = !pressed_state
+	for other: Button in others:
+		other.button_pressed = !any_pressed
 
 	outline_filter_txt.grab_focus()
 
@@ -181,54 +166,6 @@ func on_filter_button_pressed(pressed: bool, btn: Button) -> void:
 	plugin.set_setting(btn.get_meta(PROPERTY), pressed)
 
 	update_outline()
-
-## Initializes the outline type structure and sorts it based off the outline order.
-func init_outline_order() -> void:
-	var outline_type: OutlineType = OutlineType.new()
-	outline_type.type_name = ENGINE_FUNCS
-	outline_type.add_to_outline = func() -> void: add_to_outline_if_selected(engine_func_btn,
-		func() -> void: add_to_outline(outline_cache.engine_funcs, engine_func_icon, &"func"))
-	outline_type_order.append(outline_type)
-
-	outline_type = OutlineType.new()
-	outline_type.type_name = FUNCS
-	outline_type.add_to_outline = func() -> void: add_to_outline_if_selected(func_btn,
-		func() -> void: add_to_outline_ext(outline_cache.funcs, get_func_icon, &"func", &"static"))
-	outline_type_order.append(outline_type)
-
-	outline_type = OutlineType.new()
-	outline_type.type_name = SIGNALS
-	outline_type.add_to_outline = func() -> void: add_to_outline_if_selected(signal_btn,
-		func() -> void: add_to_outline(outline_cache.signals, signal_icon, &"signal"))
-	outline_type_order.append(outline_type)
-
-	outline_type = OutlineType.new()
-	outline_type.type_name = EXPORTED
-	outline_type.add_to_outline = func() -> void: add_to_outline_if_selected(export_btn,
-		func() -> void: add_to_outline(outline_cache.exports, export_icon, &"var", &"@export"))
-	outline_type_order.append(outline_type)
-
-	outline_type = OutlineType.new()
-	outline_type.type_name = PROPERTIES
-	outline_type.add_to_outline = func() -> void: add_to_outline_if_selected(property_btn,
-		func() -> void: add_to_outline(outline_cache.properties, property_icon, &"var"))
-	outline_type_order.append(outline_type)
-
-	outline_type = OutlineType.new()
-	outline_type.type_name = CLASSES
-	outline_type.add_to_outline = func() -> void: add_to_outline_if_selected(class_btn,
-		func() -> void: add_to_outline(outline_cache.classes, class_icon, &"class"))
-	outline_type_order.append(outline_type)
-
-	outline_type = OutlineType.new()
-	outline_type.type_name = CONSTANTS
-	outline_type.add_to_outline = func() -> void: add_to_outline_if_selected(constant_btn,
-		func() -> void: add_to_outline(outline_cache.constants, constant_icon, &"const", &"enum"))
-	outline_type_order.append(outline_type)
-
-func add_to_outline_if_selected(btn: Button, action: Callable) -> void:
-	if (btn.button_pressed):
-		action.call()
 
 func update_outline_button_order() -> void:
 	var all_buttons: Array[Button] = [engine_func_btn, func_btn, signal_btn, export_btn, property_btn, class_btn, constant_btn]
@@ -242,13 +179,7 @@ func update_outline_button_order() -> void:
 		filter_box.add_child(btn)
 
 func sort_buttons_by_outline_order(btn1: Button, btn2: Button) -> bool:
-	return sort_by_outline_order(btn1.get_meta(TYPE), btn2.get_meta(TYPE))
-
-func sort_types_by_outline_order(type1: OutlineType, type2: OutlineType) -> bool:
-	return sort_by_outline_order(type1.type_name, type2.type_name)
-
-func sort_by_outline_order(outline_type1: StringName, outline_type2: StringName) -> bool:
-	return outline_order.find(outline_type1) < outline_order.find(outline_type2)
+	return outline_order.find(btn1.get_meta(TYPE)) < outline_order.find(btn2.get_meta(TYPE))
 
 func get_current_script() -> Script:
 	var script_editor: ScriptEditor = EditorInterface.get_script_editor()
@@ -346,8 +277,27 @@ func update_outline() -> void:
 	if (outline_cache == null):
 		return
 
-	for outline_type: OutlineType in outline_type_order:
-		outline_type.add_to_outline.call()
+	for child: Node in filter_box.get_children():
+		var btn: Button = child
+		if (btn.button_pressed):
+			add_type_to_outline(btn.get_meta(TYPE))
+
+func add_type_to_outline(type: StringName) -> void:
+	match (type):
+		ENGINE_FUNCS:
+			add_to_outline(outline_cache.engine_funcs, engine_func_icon, &"func")
+		FUNCS:
+			add_to_outline_ext(outline_cache.funcs, get_func_icon, &"func", &"static")
+		SIGNALS:
+			add_to_outline(outline_cache.signals, signal_icon, &"signal")
+		EXPORTED:
+			add_to_outline(outline_cache.exports, export_icon, &"var", &"@export")
+		PROPERTIES:
+			add_to_outline(outline_cache.properties, property_icon, &"var")
+		CLASSES:
+			add_to_outline(outline_cache.classes, class_icon, &"class")
+		CONSTANTS:
+			add_to_outline(outline_cache.constants, constant_icon, &"const", &"enum")
 
 func add_to_outline(items: Array[String], icon: Texture2D, type: StringName, modifier: StringName = &"") -> void:
 	add_to_outline_ext(items, func(str: String): return icon, type, modifier)
@@ -390,19 +340,15 @@ func save_restore_filter() -> Array[bool]:
 	return button_flags
 
 func restore_filter(button_flags: Array[bool]) -> void:
-	var index: int = 0
-	for flag: bool in button_flags:
+	for index: int in button_flags.size():
 		var btn: Button = filter_box.get_child(index)
-		btn.set_pressed_no_signal(flag)
-		index += 1
+		btn.set_pressed_no_signal(button_flags[index])
 
 func set_outline_order(new_outline_order: PackedStringArray) -> void:
 	outline_order = new_outline_order
 
 	if (filter_box == null):
 		return
-
-	outline_type_order.sort_custom(sort_types_by_outline_order)
 
 	update_outline_button_order()
 	update_outline()
@@ -417,7 +363,6 @@ func set_hide_private_members(new_value: bool) -> void:
 	update_outline()
 
 func update_filter_buttons() -> void:
-	# Update filter buttons.
 	for btn_node: Node in filter_box.get_children():
 		var btn: Button = btn_node
 		var property: StringName = btn.get_meta(PROPERTY)
@@ -447,9 +392,9 @@ func create_function_signature(method: Dictionary) -> String:
 			var default_arg: Variant = default_args[default_arg_index]
 			if (!default_arg):
 				var type_hint: int = arg[&"type"]
-				if (is_dictionary(type_hint)):
+				if (type_hint == TYPE_DICTIONARY):
 					default_arg = {}
-				elif (is_array(type_hint)):
+				elif (type_hint == TYPE_ARRAY):
 					default_arg = []
 
 			arg_str += " = " + var_to_str(default_arg)
@@ -476,30 +421,24 @@ func get_type(dict: Dictionary) -> String:
 		return type
 
 	var type_hint: int = dict[&"type"]
-	if (type_hint == 0):
+	if (type_hint == TYPE_NIL):
 		return &""
 
 	type = type_string(type_hint)
 
-	if (is_dictionary(type_hint)):
+	if (type_hint == TYPE_DICTIONARY):
 		var generic: String = dict[&"hint_string"]
 		if (generic != &""):
 			var generic_parts: PackedStringArray = generic.split(";")
 			if (generic_parts.size() == 2):
 				return type + "[" + generic_parts[0] + ", " + generic_parts[1] + "]"
 
-	if (is_array(type_hint)):
+	if (type_hint == TYPE_ARRAY):
 		var generic: String = dict[&"hint_string"]
 		if (generic != &""):
 			return type + "[" + generic + "]"
 
 	return type
-
-func is_dictionary(type_hint: int) -> bool:
-	return type_hint == 27
-
-func is_array(type_hint: int) -> bool:
-	return type_hint == 28
 
 func reset_icons() -> void:
 	init_icons()
@@ -537,8 +476,3 @@ class OutlineCache:
 	var properties: Array[String] = []
 	var funcs: Array[String] = []
 	var engine_funcs: Array[String] = []
-
-## Outline type for a concrete button with their items in the Outline.
-class OutlineType:
-	var type_name: StringName
-	var add_to_outline: Callable

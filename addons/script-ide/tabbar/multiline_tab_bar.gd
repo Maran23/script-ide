@@ -2,15 +2,11 @@
 @tool
 extends PanelContainer
 
-const CLOSE_BTN_SPACER: String = "    "
-
 const CustomTab := preload("uid://bppomxp4mri2o")
-const Plugin := preload("uid://bc0b5v66xdidn")
-
-signal split_toggled
+const SplitView := preload("uid://dixntmagth35c")
 
 @onready var multiline_tab_bar: HFlowContainer = %MultilineTabBar
-@onready var split_btn: Button = %SplitBtn
+@onready var split_btn: CustomTab = %SplitBtn
 @onready var popup_btn: Button = %PopupBtn
 
 #region Theme
@@ -24,24 +20,24 @@ var font_unselected_color: Color
 var font_hovered_color: Color
 #endregion
 
-var plugin: Plugin
-
 var show_close_button_always: bool = false : set = set_show_close_button_always
 var is_singleline_tabs: bool = false : set = set_singleline_tabs
 
 var tab_group: ButtonGroup = ButtonGroup.new()
 
-# Existing Engine components, set from the plugin
+# Existing Engine components, set from the plugin.
+var split_view: SplitView
 var script_filter_txt: LineEdit
 var scripts_item_list: ItemList
 var scripts_tab_container: TabContainer
+
+var tab_cycle_forward_shc: Shortcut
+var tab_cycle_backward_shc: Shortcut
 
 var popup: PopupPanel
 
 var suppress_theme_changed: bool
 
-var split: bool
-var split_path: String
 var split_icon: Texture2D
 
 var last_drag_over_tab: CustomTab
@@ -54,14 +50,18 @@ func _init() -> void:
 
 func _ready() -> void:
 	popup_btn.pressed.connect(show_popup)
-	split_btn.gui_input.connect(on_right_click)
-	split_btn.toggled.connect(toggle_split.unbind(1))
+
+	split_btn.reorderable = false
+	split_btn.right_clicked.connect(close_split_script)
+	split_btn.close_pressed.connect(move_split_to_main)
 	split_icon = split_btn.icon
 
 	set_process(false)
 
-	if (plugin == null):
+	if (scripts_item_list == null):
 		return
+
+	split_btn.toggled.connect(split_view.toggle.unbind(1))
 
 	schedule_update()
 
@@ -83,13 +83,6 @@ func _notification(what: int) -> void:
 		tab_selected = EditorInterface.get_editor_theme().get_stylebox(&"tab_selected", &"TabContainer")
 		tab_unselected = EditorInterface.get_editor_theme().get_stylebox(&"tab_unselected", &"TabContainer")
 
-		if (drag_marker == null):
-			drag_marker = ColorRect.new()
-			drag_marker.set_anchors_and_offsets_preset(PRESET_LEFT_WIDE)
-			drag_marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			drag_marker.custom_minimum_size.x = 4 *  EditorInterface.get_editor_scale()
-		drag_marker.color = EditorInterface.get_editor_theme().get_color(&"drop_mark_color", &"TabContainer")
-
 		font_hovered_color = EditorInterface.get_editor_theme().get_color(&"font_hovered_color", &"TabContainer")
 		font_selected_color = EditorInterface.get_editor_theme().get_color(&"font_selected_color", &"TabContainer")
 		font_unselected_color = EditorInterface.get_editor_theme().get_color(&"font_unselected_color", &"TabContainer")
@@ -98,14 +91,13 @@ func _notification(what: int) -> void:
 		if (multiline_tab_bar == null):
 			return
 
+		update_tab_style(split_btn)
+
 		for tab: CustomTab in get_tabs():
 			update_tab_style(tab)
 
 func _process(delta: float) -> void:
-	sync_tabs_with_item_list()
-
-	if (is_singleline_tabs):
-		shift_singleline_tabs()
+	update_tabs()
 
 	set_process(false)
 
@@ -119,34 +111,24 @@ func _shortcut_input(event: InputEvent) -> void:
 	if (current_tab == null):
 		return
 
-	if (plugin.tab_cycle_forward_shc.matches_event(event)):
+	if (tab_cycle_forward_shc.matches_event(event)):
 		get_viewport().set_input_as_handled()
-
-		var tab_count: int = get_tab_count()
-		if (tab_count <= 1):
-			return
-
-		var index: int = current_tab.get_index()
-		var new_tab: int = index + 1
-		if (new_tab == tab_count):
-			new_tab = 0
-
-		var tab: CustomTab = get_tab(new_tab)
-		tab.button_pressed = true
-	elif (plugin.tab_cycle_backward_shc.matches_event(event)):
+		cycle_tab(1)
+	elif (tab_cycle_backward_shc.matches_event(event)):
 		get_viewport().set_input_as_handled()
+		cycle_tab(-1)
 
-		var tab_count: int = get_tab_count()
-		if (tab_count <= 1):
+## Selects the next tab in the given direction, skipping the split script since it has no visible tab.
+func cycle_tab(direction: int) -> void:
+	var tab_count: int = get_tab_count()
+	var split_index: int = split_view.get_split_index()
+	var index: int = current_tab.get_index()
+
+	for i: int in tab_count - 1:
+		index = posmod(index + direction, tab_count)
+		if (index != split_index):
+			get_tab(index).button_pressed = true
 			return
-
-		var index: int = current_tab.get_index()
-		var new_tab: int = index - 1
-		if (new_tab == -1):
-			new_tab = tab_count - 1
-
-		var tab: CustomTab = get_tab(new_tab)
-		tab.button_pressed = true
 
 func _can_drop_data(at_position: Vector2, data: Variant) -> bool:
 	if !(data is Dictionary):
@@ -160,60 +142,63 @@ func _can_drop_data(at_position: Vector2, data: Variant) -> bool:
 	return can_drop
 
 func _drop_data(at_position: Vector2, data: Variant) -> void:
-	if (!_can_drop_data(at_position, data)):
-		return
-
 	on_drag_drop(data["index"], get_tab_count() - 1)
 #endregion
 
 func schedule_update() -> void:
 	set_process(true)
 
-func set_split(value: bool) -> void:
-	split = value
+func set_split(split: bool) -> void:
+	split_btn.set_pressed_no_signal(split)
 
 	if (split):
-		var index: int = current_tab.get_index()
-		split_path = scripts_item_list.get_item_tooltip(index)
-
-		split_btn.text = scripts_item_list.get_item_text(index)
-		split_btn.icon = scripts_item_list.get_item_icon(index)
-		split_btn.tooltip_text = split_path
+		split_btn.show_close_button()
+		update_split()
 	else:
+		split_btn.hide_close_button()
+
 		split_btn.icon = split_icon
-		split_btn.text = ""
+		split_btn.set_tab_text("")
+		split_btn.tooltip_text = ""
+		update_icon_color(split_btn, Color.WHITE)
 
-func is_split() -> bool:
-	return split
+	# Will remove the split tab from the tab bar.
+	schedule_update()
 
-func toggle_split() -> void:
-	split_toggled.emit()
-
-func set_split_disabled(value: bool) -> void:
-	split_btn.disabled = value
-
-func on_right_click(event: InputEvent) -> void:
-	if (!split_btn.button_pressed):
+## Syncs the split tab with the script of the split view,
+## so that changes (like the unsaved marker '(*)') are visible there as well.
+func update_split() -> void:
+	var index: int = split_view.get_split_index()
+	if (index == -1):
 		return
 
-	if !(event is InputEventMouseButton):
-		return
+	# The indices of the script list only match the tabs when nothing is filtered.
+	update_script_text_filter()
 
-	var mouse_event: InputEventMouseButton = event
+	sync_tab(split_btn, index)
 
-	if (!mouse_event.is_pressed() || mouse_event.button_index != MOUSE_BUTTON_RIGHT):
-		return
+## Closes the script of the split view, which closes the split view along with it.
+func close_split_script() -> void:
+	var index: int = split_view.get_split_index()
+	if (index != -1):
+		close_script(index)
 
-	split_btn.button_pressed = false
+## Closes the split view and shows its script in the main view again.
+## The script is still open, so its tab can simply be selected.
+func move_split_to_main() -> void:
+	var index: int = split_view.get_split_index()
 
-	if (split_path != null && ResourceLoader.exists(split_path)):
-		var res: Resource = load(split_path)
+	split_view.close()
 
-		EditorInterface.edit_resource(res)
+	var tab: CustomTab = get_tab(index)
+	if (tab != null):
+		tab.button_pressed = true
 
 func on_drag_drop(source_index: int, target_index: int) -> void:
 	var child: Node = scripts_tab_container.get_child(source_index)
 	scripts_tab_container.move_child(child, target_index);
+
+	update_script_list()
 
 	var tab: CustomTab = get_tab(target_index)
 	tab.grab_focus()
@@ -221,6 +206,13 @@ func on_drag_drop(source_index: int, target_index: int) -> void:
 func on_drag_over(tab: CustomTab) -> void:
 	if (last_drag_over_tab == tab):
 		return
+
+	if (drag_marker == null):
+		drag_marker = ColorRect.new()
+		drag_marker.set_anchors_and_offsets_preset(PRESET_LEFT_WIDE)
+		drag_marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		drag_marker.custom_minimum_size.x = 4 * EditorInterface.get_editor_scale()
+	drag_marker.color = EditorInterface.get_editor_theme().get_color(&"drop_mark_color", &"TabContainer")
 
 	# The drag marker should always be orphan when here.
 	tab.add_child(drag_marker)
@@ -235,17 +227,49 @@ func clear_drag_mark() -> void:
 	if (drag_marker.get_parent() != null):
 		drag_marker.get_parent().remove_child(drag_marker)
 
+## Syncs all tabs with the script list, which adds and removes tabs as needed.
 func update_tabs() -> void:
 	on_scripts_changed()
+	for index: int in range(get_tab_count() - 1, scripts_item_list.item_count - 1, -1):
+		var tab: CustomTab = get_tab(index)
 
-	for tab: CustomTab in get_tabs():
+		if (tab == current_tab):
+			current_tab = null
+
+		multiline_tab_bar.remove_child(tab)
+		free_tab(tab)
+
+	update_split()
+
+	for index: int in scripts_item_list.item_count:
+		var tab: CustomTab = get_tab(index)
+		if (tab == null):
+			tab = add_tab()
+
 		update_tab(tab)
+
+	# Every tab was made visible again.
+	if (is_singleline_tabs):
+		shift_singleline_tabs()
 
 func get_tabs() -> Array[Node]:
 	return multiline_tab_bar.get_children()
 
-func update_selected_tab() -> void:
-	update_tab(tab_group.get_pressed_button())
+## Updates the text (unsaved marker '(*)') of the tab of the current script.
+func update_current_tab_text() -> void:
+	var index: int = scripts_tab_container.current_tab
+
+	# The split script is not the selected one, but can still be the current one.
+	var tab: CustomTab = split_btn
+	if (index != split_view.get_split_index()):
+		tab = get_tab(index)
+
+	if (tab == null):
+		return
+
+	update_script_text_filter()
+
+	tab.set_tab_text(scripts_item_list.get_item_text(index))
 
 func update_tab(tab: CustomTab) -> void:
 	if (tab == null):
@@ -253,17 +277,22 @@ func update_tab(tab: CustomTab) -> void:
 
 	var index: int = tab.get_index()
 
-	tab.text = scripts_item_list.get_item_text(index)
+	sync_tab(tab, index)
+
+	# The split script is shown in the split view, so it has no tab in the main view.
+	var is_split_tab: bool = index == split_view.get_split_index()
+	tab.visible = !is_split_tab
+
+	if (!is_split_tab && index == split_view.get_main_index()):
+		tab.button_pressed = true
+
+## Shows the script list item in the tab.
+func sync_tab(tab: CustomTab, index: int) -> void:
+	tab.set_tab_text(scripts_item_list.get_item_text(index))
 	tab.icon = scripts_item_list.get_item_icon(index)
 	tab.tooltip_text = scripts_item_list.get_item_tooltip(index)
 
 	update_icon_color(tab, scripts_item_list.get_item_icon_modulate(index))
-
-	if (scripts_item_list.is_selected(index)):
-		tab.button_pressed = true
-		tab.text += CLOSE_BTN_SPACER
-	elif (show_close_button_always):
-		tab.text += CLOSE_BTN_SPACER
 
 func get_tab(index: int) -> CustomTab:
 	if (index < 0 || index >= get_tab_count()):
@@ -298,6 +327,7 @@ func update_tab_style(tab: CustomTab) -> void:
 	tab.add_theme_stylebox_override(&"hover_pressed", tab_hovered)
 	tab.add_theme_stylebox_override(&"focus", tab_focus)
 	tab.add_theme_stylebox_override(&"pressed", tab_selected)
+	tab.add_theme_stylebox_override(&"disabled", tab_unselected)
 
 	tab.add_theme_color_override(&"font_color", font_unselected_color)
 	tab.add_theme_color_override(&"font_hover_color", font_hovered_color)
@@ -310,9 +340,13 @@ func update_icon_color(tab: CustomTab, color: Color) -> void:
 	tab.add_theme_color_override(&"icon_pressed_color", color)
 	tab.add_theme_color_override(&"icon_focus_color", color)
 
-
 func on_tab_right_click(tab: CustomTab) -> void:
+	tab.button_pressed = true
+
 	var index: int = tab.get_index()
+	# The tab of the main script stays pressed while the split script is the current one.
+	split_view.select_script(index)
+
 	scripts_item_list.item_clicked.emit(index, scripts_item_list.get_local_mouse_position(), MOUSE_BUTTON_RIGHT)
 
 func on_new_tab_selected(tab: CustomTab) -> void:
@@ -321,20 +355,18 @@ func on_new_tab_selected(tab: CustomTab) -> void:
 		if (current_tab != null):
 			current_tab.hide_close_button()
 
-		if (tab != null):
-			tab.show_close_button()
+		tab.show_close_button()
 
 	update_script_text_filter()
 
 	var index: int = tab.get_index()
-	if (scripts_item_list != null && !scripts_item_list.is_selected(index)):
+	# Only synced with the main view (not clicked), while the split script stays the current one.
+	var is_synced: bool = tab != current_tab && index == split_view.get_main_index()
+	if (!is_synced && !scripts_item_list.is_selected(index)):
 		scripts_item_list.select(index)
 		scripts_item_list.item_selected.emit(index)
 		scripts_item_list.ensure_current_is_visible()
 
-	# Remove spacing from previous tab.
-	if (!show_close_button_always && current_tab != null):
-		update_tab(current_tab)
 	current_tab = tab
 
 ## Removes the script filter text and emits the signal so that the tabs stay
@@ -342,36 +374,27 @@ func on_new_tab_selected(tab: CustomTab) -> void:
 func update_script_text_filter() -> void:
 	if (script_filter_txt.text != &""):
 		script_filter_txt.text = &""
-		script_filter_txt.text_changed.emit(&"")
+		update_script_list()
+
+## The Engine only rebuilds its script list on its own changes, or when the filter text changed.
+func update_script_list() -> void:
+	script_filter_txt.text_changed.emit(script_filter_txt.text)
 
 func on_tab_close_pressed(tab: CustomTab) -> void:
-	scripts_item_list.item_clicked.emit(tab.get_index(), scripts_item_list.get_local_mouse_position(), MOUSE_BUTTON_MIDDLE)
+	close_script(tab.get_index())
 
-func sync_tabs_with_item_list() -> void:
-	if (get_tab_count() > scripts_item_list.item_count):
-		for index: int in range(get_tab_count() - 1, scripts_item_list.item_count - 1, -1):
-			var tab: CustomTab = get_tab(index)
+## Closes the script the same way the Engine does it, which also asks to save it when needed.
+func close_script(index: int) -> void:
+	# The indices of the script list only match the tabs when nothing is filtered.
+	update_script_text_filter()
 
-			if (tab == current_tab):
-				current_tab = null
-
-			multiline_tab_bar.remove_child(tab)
-			free_tab(tab)
-
-	for index: int in scripts_item_list.item_count:
-		var tab: CustomTab = get_tab(index)
-		if (tab == null):
-			tab = add_tab()
-
-		update_tab(tab)
+	scripts_item_list.item_clicked.emit(index, scripts_item_list.get_local_mouse_position(), MOUSE_BUTTON_MIDDLE)
 
 func tab_changed() -> void:
 	on_scripts_changed()
-	update_script_text_filter()
 
-	# When the tab change was not triggered by our component,
-	# we need to sync the selection.
-	update_tab(get_tab(scripts_tab_container.current_tab))
+	# When the tab change was not triggered by our component, we need to sync the selection.
+	update_tab(get_tab(split_view.get_main_index()))
 
 func on_scripts_changed() -> void:
 	update_script_text_filter()
@@ -381,9 +404,6 @@ func on_scripts_changed() -> void:
 func script_order_changed() -> void:
 	schedule_update()
 
-func set_popup(new_popup: PopupPanel) -> void:
-	popup = new_popup
-
 func show_popup() -> void:
 	if (popup == null):
 		return
@@ -391,14 +411,11 @@ func show_popup() -> void:
 	scripts_item_list.get_parent().reparent(popup)
 	scripts_item_list.get_parent().visible = true
 
-	popup.size = Vector2(250 * get_editor_scale(), get_parent().size.y - size.y)
+	popup.size = Vector2(250 * EditorInterface.get_editor_scale(), get_parent().size.y - size.y)
 	popup.position = popup_btn.get_screen_position() - Vector2(popup.size.x, 0)
 	popup.popup()
 
 	script_filter_txt.grab_focus()
-
-func get_editor_scale() -> float:
-	return EditorInterface.get_editor_scale()
 
 func set_show_close_button_always(new_value: bool) -> void:
 	if (show_close_button_always == new_value):
@@ -410,20 +427,21 @@ func set_show_close_button_always(new_value: bool) -> void:
 		return
 
 	for tab: CustomTab in get_tabs():
-		tab.text = scripts_item_list.get_item_text(tab.get_index())
+		# The selected tab always shows its close button.
+		if (tab.button_pressed):
+			continue
+
 		if (show_close_button_always):
-			tab.text += CLOSE_BTN_SPACER
-			if (!tab.button_pressed):
-				tab.show_close_button()
+			tab.show_close_button()
 		else:
-			if (!tab.button_pressed):
-				tab.hide_close_button()
-			else:
-				tab.text += CLOSE_BTN_SPACER
+			tab.hide_close_button()
 
 func free_tabs() -> void:
 	if (drag_marker != null):
 		drag_marker.free()
+
+	if (split_btn.close_button != null):
+		split_btn.close_button.free()
 
 	for tab: CustomTab in get_tabs():
 		free_tab(tab)
@@ -449,8 +467,8 @@ func set_singleline_tabs(new_value: bool) -> void:
 		multiline_tab_bar.item_rect_changed.disconnect(shift_singleline_tabs)
 		tab_group.pressed.disconnect(shift_singleline_tabs)
 
-		for tab: CustomTab in get_tabs():
-			tab.visible = true
+		# Shows all tabs again.
+		schedule_update()
 
 func shift_singleline_tabs() -> void:
 	if (current_tab == null):
@@ -458,8 +476,6 @@ func shift_singleline_tabs() -> void:
 
 	var tabs: Array[Node] = get_tabs()
 	var tab_count: int = tabs.size()
-	if (tab_count == 0):
-		return
 
 	var tab_bar_width: float = multiline_tab_bar.size.x
 	var current_index: int = current_tab.get_index()
@@ -497,7 +513,8 @@ func shift_singleline_tabs() -> void:
 		last += 1
 		used_width += next_tab.size.x
 
+	var split_index: int = split_view.get_split_index()
 	for index: int in tab_count:
 		var tab: Node = tabs.get(index)
-		tab.visible = index >= first && index <= last
+		tab.visible = index >= first && index <= last && index != split_index
 #endregion
