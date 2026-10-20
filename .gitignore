@@ -14,3 +14,5 @@ project.godot
 .mono/
 data_*/
 mono_crash.*.json
+# The project of the editor checks.
+!tests/project.godot

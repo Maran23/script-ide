@@ -16,10 +16,6 @@ func _init() -> void:
 	add_theme_color_override(&"icon_focus_color", Color.WHITE)
 
 func _gui_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton && event.pressed:
-		if (event.button_index == MOUSE_BUTTON_RIGHT):
-			button_pressed = true
-			on_right_click()
-
-func on_right_click() -> void:
-	right_clicked.emit()
+	if (event is InputEventMouseButton && event.pressed && event.button_index == MOUSE_BUTTON_RIGHT):
+		button_pressed = true
+		right_clicked.emit()
